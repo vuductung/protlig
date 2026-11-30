@@ -11,9 +11,15 @@ import torch.nn as nn
 from molhiv.config import Config
 from dataclasses import asdict
 from dotenv import load_dotenv
+from collections import defaultdict
 
 load_dotenv()
 evaluator = Evaluator(name='ogbg-molhiv')
+
+def layer_key(name):
+    # 'convs.0.lin.weight' -> 'convs.0'; 'encoder.embeddings.3.weight' -> 'encoder'; 'head.bias' -> 'head'
+    parts = name.split('.')
+    return '.'.join(parts[:2]) if parts[0] == 'convs' else parts[0]
 
 def compute_metrics(input_dict):
     roc_auc = evaluator.eval(input_dict)['rocauc']
@@ -44,22 +50,52 @@ def evaluate(model, loader):
 
 def train_one_epoch(model, loader, optimizer, loss_fn):
     model.train()
+
+    groups = defaultdict(list)
+    for name, p in model.named_parameters():
+        groups[layer_key(name)].append(p)
+    layer_names = list(groups)
+    device = next(model.parameters()).device
+    sq_sum = torch.zeros(len(layer_names), device=device)   # weighted sum of squared norms
+    n_seen = 0
+
     total_loss = 0.0
     y_pred = []
     y_true = []
+
     for batch in loader:
         optimizer.zero_grad()
         out = model(batch)
         is_labeled = batch.y == batch.y
         loss = loss_fn(out[is_labeled], batch.y[is_labeled].float())
         loss.backward()
+
+        with torch.no_grad():
+            sq = torch.stack([
+                sum(p.grad.pow(2).sum() for p in groups[k])
+                for k in layer_names
+            ])
+            sq_sum += sq * batch.num_graphs
+            n_seen += batch.num_graphs
+            
         optimizer.step()
         total_loss += loss.item() * batch.num_graphs
         y_pred.append(out.detach())
         y_true.append(batch.y)
 
+    with torch.no_grad():
+        rms = (sq_sum / n_seen).sqrt()
+        w_norm = torch.stack([
+                sum(p.pow(2).sum() for p in groups[k]).sqrt() for k in layer_names
+            ])
+    grad_stats = {'grad_norm/global': (sq_sum.sum() / n_seen).sqrt().item()}
+    
+    for i, k in enumerate(layer_names):
+        grad_stats[f'grad_norm/{k}'] = rms[i].item()
+        grad_stats[f'grad_to_weight/{k}'] = (rms[i] / w_norm[i]).item()
+
     input_dict = {'y_true': torch.cat(y_true), 'y_pred': torch.cat(y_pred)}
-    return total_loss / len(loader.dataset), input_dict
+    return total_loss / len(loader.dataset), input_dict, grad_stats
 
 
 def fit(model, train_loader, val_loader, epochs, optimizer, loss_fn, patience, verbose=False):
@@ -70,7 +106,7 @@ def fit(model, train_loader, val_loader, epochs, optimizer, loss_fn, patience, v
                             'train_avg_prec', 'val_avg_prec']}
 
     for epoch in range(epochs):
-        loss, input_dict = train_one_epoch(model, train_loader, optimizer, loss_fn)
+        loss, input_dict, grad_stats = train_one_epoch(model, train_loader, optimizer, loss_fn)
 
         train_metrics = compute_metrics(input_dict)
         val_metrics = evaluate(model, val_loader)
@@ -79,14 +115,15 @@ def fit(model, train_loader, val_loader, epochs, optimizer, loss_fn, patience, v
         metrics = {
             'train_loss': loss,
             **{f'train_{k}': v for k, v in train_metrics.items()},
-            **{f'val_{k}': v for k, v in val_metrics.items()}
+            **{f'val_{k}': v for k, v in val_metrics.items()},
+            **grad_stats
         }
         mlflow.log_metrics(
             metrics, 
             step=epoch
         )
         for k, v in metrics.items():
-            hist[k].append(v)
+            hist.setdefault(k, []).append(v)
 
         # log the best models with best validation score
         if hist['val_roc_auc'][epoch] > best_val:
@@ -137,7 +174,7 @@ if __name__ == '__main__':
             set_seed(cfg.seed)
 
             # Model generation
-            model = GCN(cfg.emb_dim, cfg.h_dims, cfg.out_dims, cfg.agg_fn)
+            model = GCN(cfg.emb_dim, cfg.h_dims, cfg.out_dims, cfg.agg_fn, cfg.p)
 
             # create the batches
             data_split = load_molhiv_data(train_size=cfg.train_size, seed=cfg.train_subset_seed)
@@ -146,7 +183,7 @@ if __name__ == '__main__':
 
             # loss and optimiser
             loss_fn = nn.BCEWithLogitsLoss()
-            opt = getattr(torch.optim, cfg.optimizer)(model.parameters(), lr=cfg.lr)
+            opt = getattr(torch.optim, cfg.optimizer)(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
             _ = fit(model, train_loader, val_loader, cfg.max_epochs, opt, loss_fn, patience=cfg.patience)
 
     main(Config())
