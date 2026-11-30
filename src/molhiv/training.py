@@ -1,4 +1,4 @@
-import torch
+import mlflow
 from ogb.graphproppred import Evaluator
 from sklearn.metrics import average_precision_score
 import torch
@@ -8,7 +8,20 @@ from molhiv.utils import load_molhiv_data, set_seed
 from torch_geometric.loader import DataLoader
 import torch.nn as nn
 
-eval = Evaluator(name='ogbg-molhiv')
+from molhiv.config import Config
+from dataclasses import asdict
+from dotenv import load_dotenv
+
+load_dotenv()
+evaluator = Evaluator(name='ogbg-molhiv')
+
+def compute_metrics(input_dict):
+    roc_auc = evaluator.eval(input_dict)['rocauc']
+    avg_prec = average_precision_score(input_dict['y_true'], input_dict['y_pred'])
+    return {
+        'roc_auc': roc_auc,
+        'avg_prec': avg_prec
+    }
 
 @torch.no_grad()
 def evaluate(model, loader):
@@ -22,7 +35,7 @@ def evaluate(model, loader):
     y_pred = torch.cat(y_pred, dim=0)
     y_true = torch.cat(y_true, dim=0)
     input_dict = {'y_true': y_true, 'y_pred': y_pred}
-    roc_auc = eval.eval(input_dict)['rocauc']
+    roc_auc = evaluator.eval(input_dict)['rocauc']
     avg_prec = average_precision_score(y_true, y_pred)
     return {
         'roc_auc': roc_auc,
@@ -32,18 +45,24 @@ def evaluate(model, loader):
 def train_one_epoch(model, loader, optimizer, loss_fn):
     model.train()
     total_loss = 0.0
+    y_pred = []
+    y_true = []
     for batch in loader:
         optimizer.zero_grad()
         out = model(batch)
         is_labeled = batch.y == batch.y
         loss = loss_fn(out[is_labeled], batch.y[is_labeled].float())
         loss.backward()
-        optimizer.step() 
+        optimizer.step()
         total_loss += loss.item() * batch.num_graphs
-    return total_loss / len(loader.dataset)
+        y_pred.append(out.detach())
+        y_true.append(batch.y)
+
+    input_dict = {'y_true': torch.cat(y_true), 'y_pred': torch.cat(y_pred)}
+    return total_loss / len(loader.dataset), input_dict
 
 
-def fit(model, train_loader, val_loader, epochs, optimizer, loss_fn, patience):
+def fit(model, train_loader, val_loader, epochs, optimizer, loss_fn, patience, verbose=False):
     best_val = float('-inf')
     best_state = None
 
@@ -51,20 +70,25 @@ def fit(model, train_loader, val_loader, epochs, optimizer, loss_fn, patience):
                             'train_avg_prec', 'val_avg_prec']}
 
     for epoch in range(epochs):
-        
-        loss = train_one_epoch(model, train_loader, optimizer, loss_fn)
+        loss, input_dict = train_one_epoch(model, train_loader, optimizer, loss_fn)
 
-        train_metrics = evaluate(model, train_loader)
+        train_metrics = compute_metrics(input_dict)
         val_metrics = evaluate(model, val_loader)
 
-        hist['train_loss'].append(loss)
+        # collect the training and validation metrics
+        metrics = {
+            'train_loss': loss,
+            **{f'train_{k}': v for k, v in train_metrics.items()},
+            **{f'val_{k}': v for k, v in val_metrics.items()}
+        }
+        mlflow.log_metrics(
+            metrics, 
+            step=epoch
+        )
+        for k, v in metrics.items():
+            hist[k].append(v)
 
-        hist['train_roc_auc'].append(train_metrics['roc_auc'])
-        hist['val_roc_auc'].append(val_metrics['roc_auc'])
-
-        hist['train_avg_prec'].append(train_metrics['avg_prec'])
-        hist['val_avg_prec'].append(val_metrics['avg_prec'])
-        
+        # log the best models with best validation score
         if hist['val_roc_auc'][epoch] > best_val:
             best_val = hist['val_roc_auc'][epoch]
             best_epoch = epoch
@@ -74,17 +98,21 @@ def fit(model, train_loader, val_loader, epochs, optimizer, loss_fn, patience):
         else:
             marker = ''
             patience_tracker += 1
-        print(f'epoch {epoch:3d} | loss {hist["train_loss"][epoch]:.4f} | '
-              f'train ROC-AUC {hist["train_roc_auc"][epoch]:.4f} | '
-              f'val ROC-AUC {hist["val_roc_auc"][epoch]:.4f} | '
-              f'train avg precision {hist["train_avg_prec"][epoch]:.4f} | '
-              f'val avg precision {hist["val_avg_prec"][epoch]:.4f} {marker}'
-              )
+
+        if verbose:
+            print(f'epoch {epoch:3d} | loss {hist["train_loss"][epoch]:.4f} | '
+                f'train ROC-AUC {hist["train_roc_auc"][epoch]:.4f} | '
+                f'val ROC-AUC {hist["val_roc_auc"][epoch]:.4f} | '
+                f'train avg precision {hist["train_avg_prec"][epoch]:.4f} | '
+                f'val avg precision {hist["val_avg_prec"][epoch]:.4f} {marker}'
+                )
         
-        if patience_tracker > patience:
+        if patience_tracker >= patience:
             break
         
     model.load_state_dict(best_state)
+    mlflow.log_metrics({'best_val_roc_auc': best_val, 'best_epoch': best_epoch})
+    mlflow.pytorch.log_state_dict(best_state, artifact_path='best_model')
 
     return {
         **hist,
@@ -97,22 +125,28 @@ def fit(model, train_loader, val_loader, epochs, optimizer, loss_fn, patience):
 
 if __name__ == '__main__':
 
-    def main():
-        set_seed(42)
+    def main(cfg: Config):
+        from pathlib import Path
+        ROOT = Path(__file__).resolve().parents[2]
+        if mlflow.get_experiment_by_name("Molhiv") is None:
+            mlflow.create_experiment("Molhiv", artifact_location=(ROOT / "mlruns").as_uri())
+        mlflow.set_experiment("Molhiv")
+        with mlflow.start_run(run_name=f'GCN {cfg.agg_fn} - {len(cfg.h_dims)} hidden layers', log_system_metrics = True):
+            mlflow.log_params(asdict(cfg))
+            mlflow.set_tags({'dataset': 'molhiv', 'model': 'GCN'})
+            set_seed(cfg.seed)
 
-        # Model generation
-        in_dims, h_dims, out_dims = 64, [64, 64, 64], 1
-        agg_fn = 'add'
-        model = GCN(in_dims, h_dims, out_dims, agg_fn)
+            # Model generation
+            model = GCN(cfg.emb_dim, cfg.h_dims, cfg.out_dims, cfg.agg_fn)
 
-        # create the batches
-        data_split = load_molhiv_data()
-        train_loader = DataLoader(data_split['train'], batch_size=128, shuffle=True)
-        val_loader = DataLoader(data_split['valid'], batch_size=1024)
+            # create the batches
+            data_split = load_molhiv_data(train_size=cfg.train_size, seed=cfg.train_subset_seed)
+            train_loader = DataLoader(data_split['train'], batch_size=cfg.batch_size, shuffle=True, num_workers=4, persistent_workers=True)
+            val_loader = DataLoader(data_split['valid'], batch_size=1024)
 
-        # loss and optimiser
-        loss_fn = nn.BCEWithLogitsLoss()
-        opt = torch.optim.Adam(model.parameters(), lr=1e-3)
-        _ = fit(model, train_loader, val_loader, 1000, opt, loss_fn, patience=30)
+            # loss and optimiser
+            loss_fn = nn.BCEWithLogitsLoss()
+            opt = getattr(torch.optim, cfg.optimizer)(model.parameters(), lr=cfg.lr)
+            _ = fit(model, train_loader, val_loader, cfg.max_epochs, opt, loss_fn, patience=cfg.patience)
 
-    main()
+    main(Config())

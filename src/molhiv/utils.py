@@ -14,11 +14,11 @@ def set_seed(seed: int = 42):
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
 
-def load_molhiv_data(root: str = "../../data", train_size=12_000):
+def load_molhiv_data(root: str = "../../data", train_size=12_000, seed=0):
     dataset = PygGraphPropPredDataset(name="ogbg-molhiv", root=root)
     idx_split = dataset.get_idx_split()
 
-    gen = torch.Generator().manual_seed(0)
+    gen = torch.Generator().manual_seed(seed)
     perm = torch.randperm(len(idx_split['train']), generator=gen)
     train_idx = idx_split['train'][perm[:train_size]]
     return {
