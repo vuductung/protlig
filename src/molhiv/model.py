@@ -5,6 +5,7 @@ import torch.nn.functional as F
 from ogb.utils.features import get_atom_feature_dims
 from torch.nn import BatchNorm1d
 
+
 class AtomEncoder(nn.Module):
     def __init__(self, emb_dim):
         super().__init__()
@@ -21,6 +22,7 @@ class AtomEncoder(nn.Module):
             h += emb(x[:, j])
         return h
 
+
 class GCN(nn.Module):
     def __init__(self, in_dims, h_dims, out_dims, agg_fn, p):
         super().__init__()
@@ -29,20 +31,18 @@ class GCN(nn.Module):
         self.convs = nn.ModuleList(
             GCNConv(i_d, h_d) for i_d, h_d in zip(dims[:-1], dims[1:])
         )
-        self.bn = nn.ModuleList(
-            BatchNorm1d(h) for h in h_dims
-        )
+        self.bn = nn.ModuleList(BatchNorm1d(h) for h in h_dims)
         self.head = nn.Linear(h_dims[-1], out_dims)
         self.p = p
 
-        self.agg = global_add_pool if agg_fn == 'add' else global_mean_pool
+        self.agg = global_add_pool if agg_fn == "add" else global_mean_pool
 
     def forward(self, batch):
         h = self.encoder(batch.x)
         for i, (conv, bn) in enumerate(zip(self.convs, self.bn)):
             h = bn(conv(h, batch.edge_index))
-            if i < len(self.convs) -1:
+            if i < len(self.convs) - 1:
                 h = F.relu(h)
-        h = F.dropout(h, self.p, self.training)
+            h = F.dropout(h, self.p, self.training)
         z = self.agg(h, batch.batch)
         return self.head(z)

@@ -14,6 +14,7 @@ dependencies = [
     "python-dotenv>=1.2.4",
     "rdkit>=2024.3.3,<=2026.3.5",
     "requests>=2.34.2",
+    "ruff>=0.17.6",
     "scikit-fingerprints>=2.1.0",
     "scikit-learn>=1.9.1",
     "seaborn>=0.13.2",

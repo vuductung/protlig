@@ -12,14 +12,18 @@ from molhiv.config import Config
 from dataclasses import asdict
 from dotenv import load_dotenv
 from collections import defaultdict
+from dataclasses import asdict, fields
+from molhiv.utils import config_id
 
 load_dotenv()
+
 evaluator = Evaluator(name='ogbg-molhiv')
 
 def layer_key(name):
     # 'convs.0.lin.weight' -> 'convs.0'; 'encoder.embeddings.3.weight' -> 'encoder'; 'head.bias' -> 'head'
     parts = name.split('.')
     return '.'.join(parts[:2]) if parts[0] == 'convs' else parts[0]
+
 
 def compute_metrics(input_dict):
     roc_auc = evaluator.eval(input_dict)['rocauc']
@@ -28,6 +32,7 @@ def compute_metrics(input_dict):
         'roc_auc': roc_auc,
         'avg_prec': avg_prec
     }
+
 
 @torch.no_grad()
 def evaluate(model, loader):
@@ -47,6 +52,7 @@ def evaluate(model, loader):
         'roc_auc': roc_auc,
         'avg_prec': avg_prec
     }
+
 
 def train_one_epoch(model, loader, optimizer, loss_fn):
     model.train()
@@ -98,7 +104,7 @@ def train_one_epoch(model, loader, optimizer, loss_fn):
     return total_loss / len(loader.dataset), input_dict, grad_stats
 
 
-def fit(model, train_loader, val_loader, epochs, optimizer, loss_fn, patience, verbose=False):
+def fit(model, train_loader, val_loader, train_eval_loader, epochs, optimizer, loss_fn, patience, verbose=False):
     best_val = float('-inf')
     best_state = None
 
@@ -106,10 +112,10 @@ def fit(model, train_loader, val_loader, epochs, optimizer, loss_fn, patience, v
                             'train_avg_prec', 'val_avg_prec']}
 
     for epoch in range(epochs):
-        loss, input_dict, grad_stats = train_one_epoch(model, train_loader, optimizer, loss_fn)
+        loss, _, grad_stats = train_one_epoch(model, train_loader, optimizer, loss_fn)
 
-        train_metrics = compute_metrics(input_dict)
         val_metrics = evaluate(model, val_loader)
+        train_metrics = evaluate(model, train_eval_loader)
 
         # collect the training and validation metrics
         metrics = {
@@ -165,22 +171,34 @@ if __name__ == '__main__':
     def main(cfg: Config):
         from pathlib import Path
         ROOT = Path(__file__).resolve().parents[2]
+        if cfg.num_threads > 0:
+            torch.set_num_threads(cfg.num_threads)
+
+        cid = config_id(cfg)
         if mlflow.get_experiment_by_name("Molhiv") is None:
             mlflow.create_experiment("Molhiv", artifact_location=(ROOT / "mlruns").as_uri())
         mlflow.set_experiment("Molhiv")
-        with mlflow.start_run(run_name=f'GCN {cfg.agg_fn} - {len(cfg.h_dims)} hidden layers', log_system_metrics = True):
+
+        with mlflow.start_run(run_name=f'GCN {cid} - seed {cfg.seed}', log_system_metrics = True):
             mlflow.log_params(asdict(cfg))
-            mlflow.set_tags({'dataset': 'molhiv', 'model': 'GCN'})
+            mlflow.set_tags({'dataset': 'molhiv', 'model': 'GCN', 'config_id': cid})
             set_seed(cfg.seed)
 
             # Model generation
             model = GCN(cfg.emb_dim, cfg.h_dims, cfg.out_dims, cfg.agg_fn, cfg.p)
 
             # create the batches
-            data_split = load_molhiv_data(train_size=cfg.train_size, seed=cfg.train_subset_seed)
-            train_loader = DataLoader(data_split['train'], batch_size=cfg.batch_size, shuffle=True, num_workers=4, persistent_workers=True)
+            data_split = load_molhiv_data(
+                root=str(ROOT / "data"), train_size=cfg.train_size, seed=cfg.train_subset_seed
+                )
+            train_loader = DataLoader(
+                data_split['train'], batch_size=cfg.batch_size, 
+                shuffle=True, num_workers=cfg.num_workers, 
+                persistent_workers=cfg.num_workers > 0
+                )
             val_loader = DataLoader(data_split['valid'], batch_size=1024)
 
+            train_eval_loader = 
             # loss and optimiser
             loss_fn = nn.BCEWithLogitsLoss()
             opt = getattr(torch.optim, cfg.optimizer)(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)

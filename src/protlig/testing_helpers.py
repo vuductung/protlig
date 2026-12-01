@@ -7,15 +7,19 @@ import torch.nn as nn
 
 
 ELEMENTS = ["C", "N", "O", "F", "S", "Cl", "Br", "I", "P"]
-N_FEATURES = len(ELEMENTS) + 1 + 2 # one-hot + other + degree + aromatic
+N_FEATURES = len(ELEMENTS) + 1 + 2  # one-hot + other + degree + aromatic
 DTYPE = torch.float32
+
 
 def load_dataset() -> pd.DataFrame:
     from skfp.datasets.moleculenet import load_esol
-    return load_esol(data_dir='../data', as_frame=True)
+
+    return load_esol(data_dir="../data", as_frame=True)
+
+
 # some health checks
 def parse_check(df: pd.DataFrame):
-    bad = [i for i, s in enumerate(df['SMILES']) if Chem.MolFromSmiles(s) is None]
+    bad = [i for i, s in enumerate(df["SMILES"]) if Chem.MolFromSmiles(s) is None]
     print(f"Unparseable SMILES: {len(bad)}")
     return bad
 
@@ -23,11 +27,11 @@ def parse_check(df: pd.DataFrame):
 def duplicate_check(df: pd.DataFrame):
     canon = []
 
-    for s in df['SMILES']:
+    for s in df["SMILES"]:
         mol = Chem.MolFromSmiles(s)
         canon.append(mol if mol is not None else None)
     canon = pd.Series(canon)
-    print(f'Number of duplicates: {canon.duplicated().sum()}')
+    print(f"Number of duplicates: {canon.duplicated().sum()}")
 
 
 def mean_predictor_rmse(y_train: np.ndarray, y_test: np.ndarray) -> float:
@@ -35,8 +39,10 @@ def mean_predictor_rmse(y_train: np.ndarray, y_test: np.ndarray) -> float:
     c = y_train.mean()
     return float(np.sqrt(np.mean((y_test - c) ** 2)))
 
+
 def make_generator(radius, n_bits):
     return rdFingerprintGenerator.GetMorganGenerator(radius=radius, fpSize=n_bits)
+
 
 def featurize(smiles: list[str], generator):
     rows, keep = [], []
@@ -48,6 +54,7 @@ def featurize(smiles: list[str], generator):
 
     rows, keep = np.stack(rows), np.stack(keep)
     return rows, keep
+
 
 def mol_to_graph(smiles, y):
     mol = Chem.MolFromSmiles(smiles)
@@ -149,7 +156,8 @@ class GCNLayerDense(nn.Module):
         if self.b is not None:
             out = out + self.b
         return out
-    
+
+
 def collate(graphs):
 
     xs, eis, ys, batch = [], [], [], []
@@ -160,7 +168,7 @@ def collate(graphs):
         xs.append(x)
         eis.append(ei + offset)
         ys.append(y)
-        batch.append(torch.full((n, ), g_idx, dtype=torch.long))
+        batch.append(torch.full((n,), g_idx, dtype=torch.long))
         offset += n
     return (
         torch.cat(xs, dim=0),
@@ -169,16 +177,19 @@ def collate(graphs):
         torch.cat(ys, dim=0),
     )
 
+
 def global_add_pool(h, batch, n_graphs):
     out = torch.zeros(n_graphs, h.shape[1], dtype=h.dtype)
     return out.index_add_(0, batch, h)
+
 
 def iterate_minibatches(graphs, batch_size, shuffle=True, seed=0):
     idx = np.arange(len(graphs))
     if shuffle:
         np.random.default_rng(seed).shuffle(idx)
     for start in range(0, len(graphs), batch_size):
-        yield collate([graphs[i] for i in idx[start: start + batch_size]])
+        yield collate([graphs[i] for i in idx[start : start + batch_size]])
+
 
 class GCNConv(nn.Module):
     def __init__(self, in_dims, hidden_dims, n_layers):
@@ -186,12 +197,11 @@ class GCNConv(nn.Module):
         dims = [in_dims] + [hidden_dims] * n_layers
 
         self.convs = nn.ModuleList(
-            GCNLayerSparse(dims[i], dims[i + 1]) for i in range(n_layers))
+            GCNLayerSparse(dims[i], dims[i + 1]) for i in range(n_layers)
+        )
 
         self.read_out = nn.Sequential(
-            nn.Linear(hidden_dims, hidden_dims),
-            nn.ReLU(),
-            nn.Linear(hidden_dims, 1)
+            nn.Linear(hidden_dims, hidden_dims), nn.ReLU(), nn.Linear(hidden_dims, 1)
         )
 
     def forward(self, x, edge_index, batch, n_graphs):
@@ -200,7 +210,8 @@ class GCNConv(nn.Module):
             h = torch.relu(conv(h, edge_index))
         g = global_add_pool(h, batch, n_graphs)
         return self.read_out(g).squeeze(-1)
-    
+
+
 def train_full_batch(data, model, epochs=3000, lr=1e-2, log_every=250):
     x, ei, batch, y = data
     n_graphs = int(max(batch)) + 1
@@ -216,7 +227,8 @@ def train_full_batch(data, model, epochs=3000, lr=1e-2, log_every=250):
 
         history.append(loss.detach().item())
         if e % log_every == 0 or e == 1:
-            print(f"  epoch {e:4d}   mse {history[-1]:.4e}   "
-                  f"rmse {history[-1] ** 0.5:.4e}")
+            print(
+                f"  epoch {e:4d}   mse {history[-1]:.4e}   "
+                f"rmse {history[-1] ** 0.5:.4e}"
+            )
     return history
-
