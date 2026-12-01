@@ -219,8 +219,8 @@ if __name__ == "__main__":
                 persistent_workers=cfg.num_workers > 0,
             )
             val_loader = DataLoader(data_split["valid"], batch_size=1024)
-
             train_eval_loader = DataLoader(data_split["train"], batch_size=50_000)
+
             # loss and optimiser
             loss_fn = nn.BCEWithLogitsLoss()
             opt = getattr(torch.optim, cfg.optimizer)(
@@ -230,6 +230,7 @@ if __name__ == "__main__":
                 model,
                 train_loader,
                 val_loader,
+                train_eval_loader,
                 cfg.max_epochs,
                 opt,
                 loss_fn,
