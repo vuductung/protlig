@@ -1,10 +1,9 @@
-import pandas as pd
-from rdkit import Chem
 import numpy as np
-from rdkit.Chem import rdFingerprintGenerator
+import pandas as pd
 import torch
-import torch.nn as nn
-
+from rdkit import Chem
+from rdkit.Chem import rdFingerprintGenerator
+from torch import nn
 
 ELEMENTS = ["C", "N", "O", "F", "S", "Cl", "Br", "I", "P"]
 N_FEATURES = len(ELEMENTS) + 1 + 2  # one-hot + other + degree + aromatic

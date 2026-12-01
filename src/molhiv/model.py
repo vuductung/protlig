@@ -1,9 +1,8 @@
-import torch.nn as nn
-from torch_geometric.nn import GCNConv, global_add_pool, global_mean_pool
-from torch_geometric.loader import DataLoader
 import torch.nn.functional as F
 from ogb.utils.features import get_atom_feature_dims
+from torch import nn
 from torch.nn import BatchNorm1d
+from torch_geometric.nn import GCNConv, global_add_pool, global_mean_pool
 
 
 class AtomEncoder(nn.Module):

@@ -1,7 +1,7 @@
+import torch
 from rdkit import Chem
 from rdkit.Chem import AllChem
-import torch
-import torch.nn as nn
+from torch import nn
 
 ELEMENTS = ["C", "N", "O", "S", "F", "Cl", "Br", "I", "P", "B"]
 DEGREES = [0, 1, 2, 3, 4, 5]

@@ -1,19 +1,17 @@
+from collections import defaultdict
+from dataclasses import asdict
+
 import mlflow
+import torch
+from dotenv import load_dotenv
 from ogb.graphproppred import Evaluator
 from sklearn.metrics import average_precision_score
-import torch
-
-from molhiv.model import GCN
-from molhiv.utils import load_molhiv_data, set_seed
+from torch import nn
 from torch_geometric.loader import DataLoader
-import torch.nn as nn
 
 from molhiv.config import Config
-from dataclasses import asdict
-from dotenv import load_dotenv
-from collections import defaultdict
-from dataclasses import asdict, fields
-from molhiv.utils import config_id
+from molhiv.model import GCN
+from molhiv.utils import config_id, load_molhiv_data, set_seed
 
 load_dotenv()
 

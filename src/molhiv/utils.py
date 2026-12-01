@@ -1,12 +1,16 @@
+import argparse
+import hashlib
+import json
 import random
+from dataclasses import asdict, fields
+
 import numpy as np
 import torch
+from ogb.graphproppred import PygGraphPropPredDataset
 from torch_geometric.data.data import DataEdgeAttr, DataTensorAttr
 from torch_geometric.data.storage import GlobalStorage
-from ogb.graphproppred import PygGraphPropPredDataset
-import argparse, hashlib, json
+
 from molhiv.config import Config
-from dataclasses import fields, asdict
 
 torch.serialization.add_safe_globals([DataEdgeAttr, DataTensorAttr, GlobalStorage])
 
